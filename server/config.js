@@ -29,6 +29,10 @@ export const config = {
   // The platform runs on a live model. There is no deterministic demo engine:
   // if the selected provider is unreachable the agent call fails loudly.
   aiProvider: (process.env.AI_PROVIDER || "groq").toLowerCase(),
+  // Optional automatic failover when the primary provider is exhausted or fails.
+  // Supported: "openai" (uses the OPENAI_* config block below, so it can point
+  // at Gemini, OpenRouter, Cerebras, or any OpenAI-compatible endpoint).
+  aiFallbackProvider: (process.env.AI_FALLBACK_PROVIDER || "").toLowerCase(),
   masteryThreshold: asNumber(process.env.MASTERY_THRESHOLD, 80),
   maxAttempts: 2,
   corsOrigins: asList(process.env.CORS_ORIGINS, clientOrigin),

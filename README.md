@@ -211,6 +211,21 @@ agent events identify `openai` or `openai-fallback`. Model calls may incur
 charges and transmit workflow inputs, including learner data, to the provider.
 Only use fictional data unless appropriate privacy and access controls exist.
 
+### Automatic cross-provider fallback
+
+When Groq is exhausted or rate-limited, you can fail over to any OpenAI-compatible endpoint (Gemini, OpenRouter, Cerebras, etc.):
+
+```env
+AI_PROVIDER=groq
+AI_FALLBACK_PROVIDER=openai
+OPENAI_API_KEY=your-key
+OPENAI_BASE_URL=https://generativelanguage.googleapis.com/v1beta/openai
+OPENAI_MODEL=gemini-2.5-flash
+OPENAI_MAX_TOKENS=3000
+```
+
+The fallback is live-model only. If both providers fail, the step errors and the learner can retry without redoing saved work. `/api/health` reports the active fallback.
+
 ### Other settings
 
 ```env
