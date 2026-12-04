@@ -38,7 +38,7 @@ Express serves the built client and API from <http://localhost:8787>.
 - On Vercel, use the repository root, `npm run build` and output directory
   `dist`. Do not use `npm run dev` as the build command.
 - `vercel.json` proxies `/api` requests to
-  `https://mastery-583l.onrender.com` and serves the SPA for frontend routes.
+  `https://mastery-12.onrender.com` and serves the SPA for frontend routes.
   Update that destination if the Render service URL changes.
 - Set backend variables such as `AI_PROVIDER=demo`, `MASTERY_THRESHOLD=80`
   and `DEMO_DELAY_MS=450` on Render. OpenAI credentials, if used, belong on
