@@ -23,6 +23,7 @@ const RESOURCE_SLOTS = {
     pageCountColumn: "student_book_page_count",
     outlineColumn: "student_book_outline",
     extractColumn: "student_book_extract_path",
+    extractionColumn: "student_book_extraction",
     needsOcrColumn: "student_book_needs_ocr",
   },
   "teachers-guide": {
@@ -34,6 +35,7 @@ const RESOURCE_SLOTS = {
     pageCountColumn: "teachers_guide_page_count",
     outlineColumn: "teachers_guide_outline",
     extractColumn: "teachers_guide_extract_path",
+    extractionColumn: "teachers_guide_extraction",
     needsOcrColumn: "teachers_guide_needs_ocr",
   },
 };
@@ -49,7 +51,7 @@ const resourceDto = (row, slot) => {
     pageCount: row[slot.pageCountColumn] ?? null,
     outline: Array.isArray(row[slot.outlineColumn]) ? row[slot.outlineColumn] : [],
     needsOcr: Boolean(row[slot.needsOcrColumn]),
-    hasExtract: Boolean(row[slot.extractColumn]),
+    hasExtract: Boolean(row[slot.extractionColumn] || row[slot.extractColumn]),
   };
 };
 
@@ -63,6 +65,7 @@ const RESOURCE_SELECT = `
     student_book_page_count,
     student_book_outline,
     student_book_extract_path,
+    student_book_extraction,
     student_book_needs_ocr,
     teachers_guide_path,
     teachers_guide_name,
@@ -71,6 +74,7 @@ const RESOURCE_SELECT = `
     teachers_guide_page_count,
     teachers_guide_outline,
     teachers_guide_extract_path,
+    teachers_guide_extraction,
     teachers_guide_needs_ocr
   from teachers
   where id = $1
@@ -137,9 +141,9 @@ const relativeToRoot = (absolutePath) =>
   path.relative(PROJECT_ROOT, absolutePath).split(path.sep).join("/");
 
 /**
- * Persist an uploaded document to disk, extract its text page by page, and
- * record the detected topic outline on the teacher row. A JSON sidecar keeps
- * the full page text so it can be read later without re-parsing the PDF.
+ * Persist the extracted document in Postgres so analysis survives Render
+ * restarts and deploys. The uploaded source file remains on disk for recovery
+ * of older rows that predate database-backed extraction.
  */
 export async function saveTeacherResource(teacherId, slotKey, { filename, buffer }) {
   const slot = RESOURCE_SLOTS[slotKey];
@@ -158,18 +162,13 @@ export async function saveTeacherResource(teacherId, slotKey, { filename, buffer
 
   const relativePath = relativeToRoot(absolutePath);
 
-  let extraction = null;
+  let extraction;
   try {
     extraction = await extractDocument(buffer, safe);
   } catch (error) {
     console.error("[MASTERY] Could not extract the uploaded document:", error.message);
-  }
-
-  let extractPath = null;
-  if (extraction) {
-    const sidecarPath = `${absolutePath}.extract.json`;
-    await fs.writeFile(sidecarPath, JSON.stringify(extraction));
-    extractPath = relativeToRoot(sidecarPath);
+    await fs.rm(absolutePath, { force: true });
+    throw new AppError(422, "Could not extract this document. Try a readable PDF, DOCX, or text file.");
   }
 
   const { rows } = await query(
@@ -181,7 +180,8 @@ export async function saveTeacherResource(teacherId, slotKey, { filename, buffer
             ${slot.pageCountColumn} = $5,
             ${slot.outlineColumn} = $6,
             ${slot.extractColumn} = $7,
-            ${slot.needsOcrColumn} = $8
+            ${slot.needsOcrColumn} = $8,
+            ${slot.extractionColumn} = $9::jsonb
       where id = $1
       returning id`,
     [
@@ -191,8 +191,9 @@ export async function saveTeacherResource(teacherId, slotKey, { filename, buffer
       extraction?.kind || null,
       extraction?.pageCount ?? null,
       extraction ? JSON.stringify(extraction.outline || []) : null,
-      extractPath,
+      null,
       extraction?.needsOcr ?? false,
+      JSON.stringify(extraction),
     ],
   );
   if (!rows[0]) throw new AppError(404, "Teacher account not found.");
@@ -200,25 +201,81 @@ export async function saveTeacherResource(teacherId, slotKey, { filename, buffer
   return getTeacherResources(teacherId);
 }
 
+const resolveStoredExtraction = async ({
+  storedExtraction,
+  extractPath,
+  documentPath,
+  filename,
+  label,
+  readFile = fs.readFile,
+  extract = extractDocument,
+}) => {
+  if (storedExtraction && typeof storedExtraction === "object" && !Array.isArray(storedExtraction)) {
+    return storedExtraction;
+  }
+
+  if (extractPath) {
+    try {
+      const sidecar = JSON.parse(await readFile(path.resolve(PROJECT_ROOT, extractPath), "utf8"));
+      if (sidecar && typeof sidecar === "object" && !Array.isArray(sidecar)) return sidecar;
+    } catch (error) {
+      if (error.code !== "ENOENT" && !(error instanceof SyntaxError)) throw error;
+    }
+  }
+
+  if (!documentPath) throw new AppError(404, "This document has not been extracted yet.");
+
+  try {
+    const buffer = await readFile(path.resolve(PROJECT_ROOT, documentPath));
+    return await extract(buffer, filename || "document");
+  } catch (error) {
+    if (error.code === "ENOENT") {
+      throw new AppError(
+        409,
+        `The stored ${label} and its extraction are no longer available. Re-upload the document to continue.`,
+      );
+    }
+    if (error instanceof AppError) throw error;
+    throw new AppError(422, `Could not rebuild the ${label} extraction. Re-upload the document to try again.`);
+  }
+};
+
 const readExtract = async (teacherId, slotKey) => {
   const slot = RESOURCE_SLOTS[slotKey];
   if (!slot) throw new AppError(400, "Unknown resource slot.");
 
   const { rows } = await query(
-    `select ${slot.extractColumn} as extract_path, ${slot.nameColumn} as name
+    `select ${slot.extractColumn} as extract_path,
+            ${slot.extractionColumn} as stored_extraction,
+            ${slot.pathColumn} as document_path,
+            ${slot.nameColumn} as name
        from teachers where id = $1`,
     [teacherId],
   );
   const row = rows[0];
   if (!row) throw new AppError(404, "Teacher account not found.");
-  if (!row.extract_path) {
-    throw new AppError(404, "This document has not been extracted yet.");
+
+  const extraction = await resolveStoredExtraction({
+    storedExtraction: row.stored_extraction,
+    extractPath: row.extract_path,
+    documentPath: row.document_path,
+    filename: row.name,
+    label: slot.label,
+  });
+
+  if (!row.stored_extraction) {
+    await query(
+      `update teachers
+          set ${slot.extractionColumn} = $2::jsonb
+        where id = $1 and ${slot.extractionColumn} is null`,
+      [teacherId, JSON.stringify(extraction)],
+    );
   }
 
-  const absolutePath = path.resolve(PROJECT_ROOT, row.extract_path);
-  const text = await fs.readFile(absolutePath, "utf8");
-  return { name: row.name, extract: JSON.parse(text) };
+  return { name: row.name, extract: extraction };
 };
+
+export { resolveStoredExtraction };
 
 /** The detected topic/subtopic outline with PDF page numbers. */
 export async function getResourceOutline(teacherId, slotKey) {

@@ -244,6 +244,8 @@ The prototype persists to `server/data/db.json` through a small repository layer
 
 Classroom learning sessions are stored in Postgres in `learning_sessions`, not in the JSON file. Each row keeps the full orchestrator snapshot as JSONB plus indexed `class_id`, `student_id`, status, attempt and timestamps. The orchestrator is unchanged: it writes through a four-operation store contract (`findLearner`, `findSession`, `listSessionsForLearner`, `replaceSession`) that both the JSON demo store and the Postgres classroom repository implement.
 
+Teacher book/guide extraction (including per-page text used by the learner-book agents) is stored as JSONB on the teacher row. This is the durable source for analysis; the Render service filesystem is not. Existing uploads from earlier versions are migrated from their sidecar file, or re-extracted from the original upload if it still exists. If both files have been lost, the teacher must upload the document again.
+
 No Supabase or hosted database is required for the demo, but the default Render filesystem is not durable.
 
 ---
